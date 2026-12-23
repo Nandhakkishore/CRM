@@ -1,0 +1,41 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+/build
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Debug & logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Prisma generated client (if custom output)
+/src/generated/
+
+# Testing
+/coverage/
+/playwright-report/
+/test-results/
+/playwright/.auth/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,469 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// Enums
+// =============================================================================
+
+enum RoleKey {
+  SUPER_ADMIN
+  SALES_MANAGER
+  SALES_EXECUTIVE
+  VIEWER
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  UNQUALIFIED
+  CONVERTED
+}
+
+enum LeadSource {
+  WEBSITE
+  REFERRAL
+  COLD_CALL
+  SOCIAL_MEDIA
+  EMAIL_CAMPAIGN
+  EVENT
+  PARTNER
+  OTHER
+}
+
+enum StageKey {
+  NEW
+  QUALIFIED
+  PROPOSAL
+  WON
+  LOST
+}
+
+enum ActivityType {
+  CALL
+  MEETING
+  NOTE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum NotificationType {
+  LEAD_ASSIGNED
+  TASK_ASSIGNED
+  DEAL_STAGE_CHANGED
+  SYSTEM
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+  FAILURE
+}
+
+// =============================================================================
+// RBAC Tables
+// =============================================================================
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  key         RoleKey          @unique
+  name        String           @db.VarChar(60)
+  description String?
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  resource    String           @db.VarChar(50)
+  action      String           @db.VarChar(50)
+  description String?
+  roles       RolePermission[]
+
+  @@unique([resource, action])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// =============================================================================
+// Users & Auth Security Tables
+// =============================================================================
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  name               String    @db.VarChar(120)
+  email              String    @db.VarChar(255)
+  emailNormalized    String    @map("email_normalized") @db.VarChar(255)
+  passwordHash       String    @map("password_hash")
+  roleId             String    @map("role_id") @db.Uuid
+  isActive           Boolean   @default(true) @map("is_active")
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  sessionVersion     Int       @default(1) @map("session_version")
+  lastLoginAt        DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById        String?   @map("deleted_by_id") @db.Uuid
+
+  role               Role           @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  sessions           Session[]
+  ownedCompanies     Company[]      @relation("CompanyOwner")
+  createdCompanies   Company[]      @relation("CompanyCreator")
+  ownedContacts      Contact[]      @relation("ContactOwner")
+  createdContacts    Contact[]      @relation("ContactCreator")
+  ownedLeads         Lead[]         @relation("LeadOwner")
+  createdLeads       Lead[]         @relation("LeadCreator")
+  convertedLeads     Lead[]         @relation("LeadConverter")
+  ownedDeals         Deal[]         @relation("DealOwner")
+  createdDeals       Deal[]         @relation("DealCreator")
+  ownedActivities    Activity[]     @relation("ActivityOwner")
+  createdActivities  Activity[]     @relation("ActivityCreator")
+  assignedTasks      Task[]         @relation("TaskAssignee")
+  createdTasks       Task[]         @relation("TaskCreator")
+  notifications      Notification[] @relation("NotificationRecipient")
+  auditLogs          AuditLog[]     @relation("AuditActor")
+
+  @@index([roleId, isActive])
+  @@index([isActive, deletedAt])
+  @@map("users")
+}
+
+model Session {
+  id             String    @id @default(uuid()) @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.Char(64)
+  userId         String    @map("user_id") @db.Uuid
+  sessionVersion Int       @map("session_version")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  lastSeenAt     DateTime  @map("last_seen_at") @db.Timestamptz(6)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(6)
+  ipAddress      String?   @map("ip_address") @db.VarChar(64)
+  userAgent      String?   @map("user_agent") @db.VarChar(255)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model RateLimitBucket {
+  key     String   @id @db.VarChar(200)
+  count   Int
+  resetAt DateTime @map("reset_at") @db.Timestamptz(6)
+
+  @@index([resetAt])
+  @@map("rate_limit_buckets")
+}
+
+// =============================================================================
+// CRM Core Tables
+// =============================================================================
+
+model Company {
+  id             String    @id @default(uuid()) @db.Uuid
+  name           String    @db.VarChar(180)
+  nameNormalized String    @map("name_normalized") @db.VarChar(180)
+  domain         String?   @db.VarChar(255)
+  industry       String?   @db.VarChar(100)
+  website        String?   @db.VarChar(255)
+  phone          String?   @db.VarChar(40)
+  phoneNormalized String?  @map("phone_normalized") @db.VarChar(40)
+  address        String?
+  city           String?   @db.VarChar(100)
+  state          String?   @db.VarChar(100)
+  postalCode     String?   @map("postal_code") @db.VarChar(20)
+  ownerId        String    @map("owner_id") @db.Uuid
+  createdById    String    @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById    String?   @map("deleted_by_id") @db.Uuid
+
+  owner          User       @relation("CompanyOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  createdBy      User       @relation("CompanyCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  contacts       Contact[]
+  deals          Deal[]
+  activities     Activity[]
+  tasks          Task[]
+  convertedLeads Lead[]     @relation("LeadConvertedCompany")
+
+  @@index([ownerId, deletedAt, createdAt(sort: Desc)])
+  @@index([deletedAt, nameNormalized])
+  @@index([domain])
+  @@map("companies")
+}
+
+model Contact {
+  id              String    @id @default(uuid()) @db.Uuid
+  firstName       String    @map("first_name") @db.VarChar(100)
+  lastName        String?   @map("last_name") @db.VarChar(100)
+  fullName        String    @map("full_name") @db.VarChar(200)
+  email           String?   @db.VarChar(255)
+  emailNormalized String?   @map("email_normalized") @db.VarChar(255)
+  phone           String?   @db.VarChar(40)
+  phoneNormalized String?   @map("phone_normalized") @db.VarChar(40)
+  jobTitle        String?   @map("job_title") @db.VarChar(120)
+  companyId       String?   @map("company_id") @db.Uuid
+  ownerId         String    @map("owner_id") @db.Uuid
+  createdById     String    @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById     String?   @map("deleted_by_id") @db.Uuid
+
+  company        Company?   @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  owner          User       @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  createdBy      User       @relation("ContactCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  deals          Deal[]
+  activities     Activity[]
+  tasks          Task[]
+  convertedLeads Lead[]     @relation("LeadConvertedContact")
+
+  @@index([ownerId, deletedAt, createdAt(sort: Desc)])
+  @@index([companyId, deletedAt])
+  @@index([emailNormalized])
+  @@index([phoneNormalized])
+  @@map("contacts")
+}
+
+model Lead {
+  id                 String     @id @default(uuid()) @db.Uuid
+  firstName          String     @map("first_name") @db.VarChar(100)
+  lastName           String?    @map("last_name") @db.VarChar(100)
+  fullName           String     @map("full_name") @db.VarChar(200)
+  companyName        String?    @map("company_name") @db.VarChar(180)
+  email              String?    @db.VarChar(255)
+  emailNormalized    String?    @map("email_normalized") @db.VarChar(255)
+  phone              String?    @db.VarChar(40)
+  phoneNormalized    String?    @map("phone_normalized") @db.VarChar(40)
+  source             LeadSource @default(OTHER)
+  status             LeadStatus @default(NEW)
+  notes              String?
+  ownerId            String     @map("owner_id") @db.Uuid
+  createdById        String     @map("created_by_id") @db.Uuid
+  convertedAt        DateTime?  @map("converted_at") @db.Timestamptz(6)
+  convertedById      String?    @map("converted_by_id") @db.Uuid
+  convertedCompanyId String?    @map("converted_company_id") @db.Uuid
+  convertedContactId String?    @map("converted_contact_id") @db.Uuid
+  convertedDealId    String?    @unique @map("converted_deal_id") @db.Uuid
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt          DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  deletedById        String?    @map("deleted_by_id") @db.Uuid
+
+  owner            User       @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  createdBy        User       @relation("LeadCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  convertedBy      User?      @relation("LeadConverter", fields: [convertedById], references: [id], onDelete: Restrict)
+  convertedCompany Company?   @relation("LeadConvertedCompany", fields: [convertedCompanyId], references: [id], onDelete: SetNull)
+  convertedContact Contact?   @relation("LeadConvertedContact", fields: [convertedContactId], references: [id], onDelete: SetNull)
+  convertedDeal    Deal?      @relation("LeadConvertedDeal", fields: [convertedDealId], references: [id], onDelete: SetNull)
+  sourceForDeal    Deal?      @relation("DealSourceLead")
+  activities       Activity[]
+  tasks            Task[]
+
+  @@index([deletedAt, status, ownerId, createdAt(sort: Desc)])
+  @@index([deletedAt, ownerId, createdAt(sort: Desc)])
+  @@index([deletedAt, source, createdAt])
+  @@index([emailNormalized])
+  @@index([phoneNormalized])
+  @@map("leads")
+}
+
+model PipelineStage {
+  id        String   @id @default(uuid()) @db.Uuid
+  key       StageKey @unique
+  name      String   @db.VarChar(60)
+  sortOrder Int      @unique @map("sort_order")
+  isClosed  Boolean  @map("is_closed")
+  isWon     Boolean  @map("is_won")
+  isLost    Boolean  @map("is_lost")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deals     Deal[]
+
+  @@map("pipeline_stages")
+}
+
+model Deal {
+  id                String    @id @default(uuid()) @db.Uuid
+  title             String    @db.VarChar(180)
+  valuePaise        BigInt    @map("value_paise")
+  currency          String    @default("INR") @db.Char(3)
+  stageId           String    @map("stage_id") @db.Uuid
+  stagePosition     Int       @default(0) @map("stage_position")
+  expectedCloseDate DateTime? @map("expected_close_date") @db.Date
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz(6)
+  lostReason        String?   @map("lost_reason")
+  companyId         String?   @map("company_id") @db.Uuid
+  contactId         String?   @map("contact_id") @db.Uuid
+  sourceLeadId      String?   @unique @map("source_lead_id") @db.Uuid
+  ownerId           String    @map("owner_id") @db.Uuid
+  createdById       String    @map("created_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById       String?   @map("deleted_by_id") @db.Uuid
+
+  stage           PipelineStage @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  company         Company?      @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  contact         Contact?      @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  sourceLead      Lead?         @relation("DealSourceLead", fields: [sourceLeadId], references: [id], onDelete: SetNull)
+  convertedFrom   Lead?         @relation("LeadConvertedDeal")
+  owner           User          @relation("DealOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  createdBy       User          @relation("DealCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  activities      Activity[]
+  tasks           Task[]
+
+  @@index([deletedAt, stageId, ownerId, createdAt(sort: Desc)])
+  @@index([deletedAt, stageId, expectedCloseDate])
+  @@index([deletedAt, closedAt, stageId])
+  @@index([companyId, deletedAt])
+  @@index([contactId, deletedAt])
+  @@map("deals")
+}
+
+model Activity {
+  id          String       @id @default(uuid()) @db.Uuid
+  type        ActivityType
+  subject     String       @db.VarChar(180)
+  body        String?
+  occurredAt  DateTime     @map("occurred_at") @db.Timestamptz(6)
+  followUpAt  DateTime?    @map("follow_up_at") @db.Timestamptz(6)
+  leadId      String?      @map("lead_id") @db.Uuid
+  companyId   String?      @map("company_id") @db.Uuid
+  contactId   String?      @map("contact_id") @db.Uuid
+  dealId      String?      @map("deal_id") @db.Uuid
+  ownerId     String       @map("owner_id") @db.Uuid
+  createdById String       @map("created_by_id") @db.Uuid
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime?    @map("deleted_at") @db.Timestamptz(6)
+  deletedById String?      @map("deleted_by_id") @db.Uuid
+
+  lead          Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  company       Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  contact       Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  deal          Deal?    @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  owner         User     @relation("ActivityOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  createdBy     User     @relation("ActivityCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  followUpTasks Task[]   @relation("TaskSourceActivity")
+
+  @@index([leadId, deletedAt, occurredAt(sort: Desc)])
+  @@index([companyId, deletedAt, occurredAt(sort: Desc)])
+  @@index([contactId, deletedAt, occurredAt(sort: Desc)])
+  @@index([dealId, deletedAt, occurredAt(sort: Desc)])
+  @@index([ownerId, deletedAt, occurredAt(sort: Desc)])
+  @@map("activities")
+}
+
+model Task {
+  id               String       @id @default(uuid()) @db.Uuid
+  title            String       @db.VarChar(180)
+  description      String?
+  dueAt            DateTime?    @map("due_at") @db.Timestamptz(6)
+  priority         TaskPriority @default(MEDIUM)
+  status           TaskStatus   @default(TODO)
+  completedAt      DateTime?    @map("completed_at") @db.Timestamptz(6)
+  assigneeId       String       @map("assignee_id") @db.Uuid
+  createdById      String       @map("created_by_id") @db.Uuid
+  sourceActivityId String?      @map("source_activity_id") @db.Uuid
+  leadId           String?      @map("lead_id") @db.Uuid
+  companyId        String?      @map("company_id") @db.Uuid
+  contactId        String?      @map("contact_id") @db.Uuid
+  dealId           String?      @map("deal_id") @db.Uuid
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt        DateTime?    @map("deleted_at") @db.Timestamptz(6)
+  deletedById      String?      @map("deleted_by_id") @db.Uuid
+
+  assignee       User      @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  createdBy      User      @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  sourceActivity Activity? @relation("TaskSourceActivity", fields: [sourceActivityId], references: [id], onDelete: SetNull)
+  lead           Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  company        Company?  @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  contact        Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  deal           Deal?     @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  @@index([deletedAt, assigneeId, status, dueAt])
+  @@index([deletedAt, status, dueAt])
+  @@index([leadId, deletedAt])
+  @@index([companyId, deletedAt])
+  @@index([contactId, deletedAt])
+  @@index([dealId, deletedAt])
+  @@map("tasks")
+}
+
+// =============================================================================
+// Notifications & Append-Only Audit Logs
+// =============================================================================
+
+model Notification {
+  id          String           @id @default(uuid()) @db.Uuid
+  recipientId String           @map("recipient_id") @db.Uuid
+  type        NotificationType
+  title       String           @db.VarChar(180)
+  body        String?
+  entityType  String?          @map("entity_type") @db.VarChar(40)
+  entityId    String?          @map("entity_id") @db.Uuid
+  readAt      DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  recipient User @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String       @id @default(uuid()) @db.Uuid
+  occurredAt DateTime     @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  actorId    String?      @map("actor_id") @db.Uuid
+  actorEmail String?      @map("actor_email") @db.VarChar(255)
+  actorRole  String?      @map("actor_role") @db.VarChar(40)
+  action     String       @db.VarChar(80)
+  outcome    AuditOutcome
+  entityType String?      @map("entity_type") @db.VarChar(50)
+  entityId   String?      @map("entity_id") @db.Uuid
+  ipAddress  String?      @map("ip_address") @db.VarChar(64)
+  userAgent  String?      @map("user_agent") @db.VarChar(255)
+  metadata   Json?
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([actorId, occurredAt(sort: Desc)])
+  @@index([entityType, entityId, occurredAt(sort: Desc)])
+  @@index([action, outcome, occurredAt(sort: Desc)])
+  @@map("audit_logs")
+}
